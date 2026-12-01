@@ -5,11 +5,11 @@ A four-wheel skid-steer robot car whose motors are driven by register-level peri
 drivers written from the microcontroller datasheet, with movement commands delivered
 wirelessly from a phone/PC over a networked link.
 
-> **Status:** Work in progress. On the Tiva, the motor, timer, UART, and RGB LED drivers and
-> the UART command parser are implemented, and the motors have been verified on the car
-> (`main.c` currently runs a motor bring-up test). The ESP32 bridge firmware is under way:
-> it connects to Wi-Fi and gets an IP address; the UDP receiver and the UART link to the
-> Tiva are next. The controller app is still to come. See [Roadmap](#roadmap).
+> **Status:** Work in progress. The ESP32 now drives the motors end to end: it connects
+> to Wi-Fi and sends movement commands over UART, and the Tiva's command parser turns them
+> into motor output. Commands currently come from a fixed test sequence on the ESP32; the
+> UDP receiver (remote control from a phone/PC) is next, followed by the controller app.
+> See [Roadmap](#roadmap).
 
 ---
 
@@ -77,10 +77,14 @@ interrupt** (50 MHz clock, prescaler, NVIC priority), running a user callback fr
 Provides the millisecond time base used for delays and the planned command-safety timeout.
 
 **UART driver (`UART1.c` / `.h`)** — UART1 (PB0/PB1) at 115200 8N1, polled TX/RX, used as
-the serial link to the ESP32. Includes character and string I/O helpers.
+the serial link to the ESP32. Includes character and string I/O helpers. `UART1_Init()`
+waits on the UART1 peripheral-ready bit (`PRUART`) before configuring the module.
+`UART1_Input_String()` currently echoes each received character back to the sender.
 
-**Command parser (`Command_Parser.c` / `.h`)** — Reads one line from UART1, parses it into
-two signed side speeds, and passes them to `drive()`. See
+**Command parser (`Command_Parser.c` / `.h`)** — Called continuously from the main loop.
+Reads one line from UART1 into a 16-byte buffer (at most 15 characters are stored, so the
+terminator always fits), parses it into two signed side speeds, and passes them to
+`drive()`. The read blocks until a carriage return arrives. See
 [Command protocol](#command-protocol).
 
 **RGB LED driver (`GPIO.c` / `GPIO.h`)** — Drives the LaunchPad's on-board RGB LED
@@ -119,10 +123,10 @@ above the period are clamped just below it.
 | `8000,-8000` | Pivot right | `drive(8000, -8000)` |
 | `0,0` | Stop | `drive(0, 0)` |
 
-### Bring-up test and status LED
+### Status LED
 
-`main.c` currently runs a motor bring-up test in place of the command parser (the
-`parser()` call is commented out). The on-board LED shows how far start-up got:
+`main.c` initializes the drivers, then loops on `parser()`, executing each command
+received over UART1. The on-board LED shows how far start-up got:
 
 | LED | Meaning |
 |-----|---------|
@@ -130,8 +134,8 @@ above the period are clamped just below it.
 | Blue | Motor driver ready; UART and timer initializing |
 | Green | All initialization complete; main loop running |
 
-An LED that stays red or blue means that stage did not complete. Once green, the loop
-drives forward, reverse, pivot left, pivot right, then stop, holding each for one second.
+An LED that stays red or blue means that stage did not complete. Once green, the Tiva is
+waiting for commands; the motors stay stopped until one arrives.
 
 ---
 
@@ -144,9 +148,9 @@ same `<left>,<right>\r` format described in [Command protocol](#command-protocol
 
 | File | Purpose | Status |
 |------|---------|--------|
-| `main/main.c` | Initializes NVS flash, then brings up Wi-Fi | Working |
+| `main/main.c` | Initializes the UART link and NVS flash, brings up Wi-Fi, then loops a fixed test sequence (`6000,6000` → `0,0` → `1500,1500`, one second each) | Working (test sequence) |
 | `main/wifi_ap.c` / `.h` | Connects to a Wi-Fi network in **station mode** (joins a router), retrying up to 5 times | Verified on hardware |
-| `main/uart_link.c` / `.h` | UART1 at 115200 8N1 to the Tiva; `uart_link_send(left, right)` formats and sends one command | Written, not yet called |
+| `main/uart_link.c` / `.h` | UART1 at 115200 8N1 to the Tiva; `uart_link_send(left, right)` formats and sends one command | Verified driving the motors through the Tiva |
 | `main/udp_server.c` / `.h` | Receives UDP command packets | Placeholder |
 | `main/wifi_password.h` | Wi-Fi network name and password | **Git-ignored**, create locally |
 | `sdkconfig.defaults` | Routes the console to USB Serial/JTAG so logs reach the PC | — |
@@ -216,12 +220,17 @@ The ESP32-S3 supports **2.4 GHz** networks only.
 - [x] Command parser (`left,right` text line → `drive()`)
 - [x] RGB LED start-up status indicator
 - [x] Motor bring-up test on the car
-- [ ] Re-enable the command parser in `main.c` after bring-up
+- [x] Re-enable the command parser in `main.c` after bring-up
+- [x] Fix one-byte buffer overflow in the command parser
+- [ ] Remove the character echo from `UART1_Input_String()`
+- [ ] Reject out-of-range speeds in the parser (values above 32767 currently wrap negative)
+- [ ] Add peripheral-ready waits for Ports D/F and Timer0
+- [ ] Raise the PWM frequency (currently ~49 Hz) for smoother low-speed control
 - [ ] Command safety timeout / failsafe (auto-stop on comms loss)
 - [ ] Interrupt-driven UART RX with ring buffer
 - [x] ESP32 bridge project set up (ESP-IDF, Nano ESP32 / ESP32-S3)
 - [x] ESP32 Wi-Fi connection (station mode)
-- [ ] ESP32 UART link to the Tiva tested end to end
+- [x] ESP32 UART link to the Tiva tested end to end
 - [ ] ESP32 UDP command receiver
 - [ ] Forward UDP commands to the Tiva, with an ESP32-side failsafe (send `0,0` on silence)
 - [ ] Disable Wi-Fi power saving for lower command latency
