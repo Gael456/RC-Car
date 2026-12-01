@@ -52,21 +52,7 @@ int main(void)
     // Continuously receive a command, parse it, and drive the car
     while (1)
     {
-			// parser();
-			drive(15000, 15000);
-			delay_ms(1000);
-			
-			drive(-15000, -15000);
-			delay_ms(1000);
-			
-			drive(-15000, 15000);
-			delay_ms(1000);
-			
-			drive(15000, -15000);
-			delay_ms(1000);
-			
-			drive(0,0);
-			delay_ms(1000);
+			parser();
     }
 
     return 0;

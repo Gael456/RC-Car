@@ -13,7 +13,7 @@
 void parser(void)
 {
 	char buffer[16];
-	UART1_Input_String(buffer, 16);   // Receive one line (blocks until CR, null-terminated)
+	UART1_Input_String(buffer, sizeof(buffer) - 1);   // Receive one line (blocks until CR, null-terminated)
 
 	int i = 0;          // Index into the buffer
 	int k = 0;          // Which value is being built: 0 = left, 1 = right
