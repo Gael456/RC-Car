@@ -5,11 +5,11 @@ A four-wheel skid-steer robot car whose motors are driven by register-level peri
 drivers written from the microcontroller datasheet, with movement commands delivered
 wirelessly from a phone/PC over a networked link.
 
-> **Status:** Work in progress. The ESP32 now drives the motors end to end: it connects
-> to Wi-Fi and sends movement commands over UART, and the Tiva's command parser turns them
-> into motor output. Commands currently come from a fixed test sequence on the ESP32; the
-> UDP receiver (remote control from a phone/PC) is next, followed by the controller app.
-> See [Roadmap](#roadmap).
+> **Status:** Work in progress. The ESP32 now receives movement commands over Wi-Fi/UDP,
+> checks them, and forwards them over UART to the Tiva, whose command parser turns them
+> into motor output. Commands can be sent from a PC with `ESP-Bridge/udp_test.py`. Next
+> up: an ESP32-side failsafe that stops the car when commands stop arriving, then the
+> controller app. See [Roadmap](#roadmap).
 
 ---
 
@@ -19,8 +19,8 @@ The system is a **distributed embedded design** with a clear separation of conce
 
 - The **Tiva TM4C123** handles deterministic, real-time **motor control** — bare-metal,
   no HAL or driver library, everything configured directly at the register level.
-- An **ESP32-S3** (in progress) handles **networking**, receiving commands over Wi-Fi/UDP
-  and bridging them to the Tiva over a UART serial link.
+- An **ESP32-S3** handles **networking**, receiving commands over Wi-Fi/UDP and bridging
+  them to the Tiva over a UART serial link.
 - A **controller application** (planned, Java) sends movement commands over UDP.
 
 ```
@@ -41,7 +41,7 @@ motor response while the ESP32 deals with the non-deterministic network.
 | MCU | TI Tiva C Series **TM4C123GXL** LaunchPad (TM4C123GH6PM, Cortex-M4, 50 MHz) |
 | Motors | 4 × TT gear DC motors (3–6 V), driven as two sides (skid-steer) |
 | Motor driver | L298N-based dual H-bridge (OSOYOO Model-X) |
-| Wireless | **Arduino Nano ESP32** (u-blox NORA-W106 module, ESP32-S3, 16 MB flash, 8 MB PSRAM) — Wi-Fi/UDP bridge, *in progress* |
+| Wireless | **Arduino Nano ESP32** (u-blox NORA-W106 module, ESP32-S3, 16 MB flash, 8 MB PSRAM) — Wi-Fi/UDP bridge |
 | Chassis | 4WD robot car chassis |
 | Power | Battery pack (motor supply) + regulated 3.3 V for logic |
 
@@ -143,19 +143,53 @@ waiting for commands; the motors stay stopped until one arrives.
 
 The ESP32 side is a separate **ESP-IDF** project (v6.0.2, target `esp32s3`) in the
 `ESP-Bridge/` folder, built with the ESP-IDF extension for VS Code. Its job is to receive
-movement commands over Wi-Fi/UDP and forward them unchanged to the Tiva over UART, in the
-same `<left>,<right>\r` format described in [Command protocol](#command-protocol).
+movement commands over Wi-Fi/UDP, check them, and forward them to the Tiva over UART in the
+`<left>,<right>\r` format described in [Command protocol](#command-protocol).
 
 | File | Purpose | Status |
 |------|---------|--------|
-| `main/main.c` | Initializes the UART link and NVS flash, brings up Wi-Fi, then loops a fixed test sequence (`6000,6000` → `0,0` → `1500,1500`, one second each) | Working (test sequence) |
+| `main/main.c` | Initializes the UART link and NVS flash, brings up Wi-Fi, then starts the UDP server task and returns | Verified on hardware |
 | `main/wifi_ap.c` / `.h` | Connects to a Wi-Fi network in **station mode** (joins a router), retrying up to 5 times | Verified on hardware |
 | `main/uart_link.c` / `.h` | UART1 at 115200 8N1 to the Tiva; `uart_link_send(left, right)` formats and sends one command | Verified driving the motors through the Tiva |
-| `main/udp_server.c` / `.h` | Receives UDP command packets | Placeholder |
+| `main/udp_server.c` / `.h` | FreeRTOS task that listens on **UDP port 5000**, parses each packet as `left,right`, rejects malformed or out-of-range packets, and forwards valid commands with `uart_link_send()` | Verified driving the motors |
+| `udp_test.py` | PC-side test sender: sends `left,right` commands to the ESP32 once per second (see [Sending test commands](#sending-test-commands)) | Verified on hardware |
 | `main/wifi_password.h` | Wi-Fi network name and password | **Git-ignored**, create locally |
 | `sdkconfig.defaults` | Routes the console to USB Serial/JTAG so logs reach the PC | — |
 
 > Despite its name, `wifi_ap` currently uses station mode, not access-point mode.
+
+### UDP packet format
+
+Each UDP packet carries one command as plain text, `<left>,<right>` (for example
+`5000,-5000`), with no carriage return; the ESP32 adds it when forwarding. The server
+uses `sscanf` and only forwards a packet when:
+
+- both values are read (`hello` or `5000` alone is rejected), and
+- both fit in `int16_t` (-32768 to 32767), so a value cannot wrap to the opposite sign
+  on its way to the Tiva.
+
+Rejected packets are logged as warnings and dropped; the server keeps listening. Text
+after the second number is ignored.
+
+> There is no failsafe yet: if packets stop arriving, the car keeps its last command.
+> Test with the wheels off the ground.
+
+### Sending test commands
+
+`ESP-Bridge/udp_test.py` (Python 3, standard library only) sends commands from a PC on
+the same network. The ESP32's address is printed in its monitor as
+`wifi station: got ip:<address>` and can change after a restart unless it is reserved in
+the router (DHCP reservation).
+
+```
+python udp_test.py <esp_ip>                   # cycle 6000,6000 / 0,0 / 1500,1500
+python udp_test.py <esp_ip> --cmd 5000,5000   # repeat one command
+python udp_test.py <esp_ip> --cmd 5000,5000 --cmd 0,0   # cycle custom commands
+python udp_test.py <esp_ip> --port 5000       # different port (default 5000)
+```
+
+It sends one packet per second and a final `0,0` (stop) when stopped with Ctrl+C. Each
+packet the ESP32 receives is logged in its monitor under the `udp_server` tag.
 
 ### ESP32 ↔ Tiva wiring
 
@@ -204,8 +238,9 @@ The ESP32-S3 supports **2.4 GHz** networks only.
    appears.
 5. Flash with **ESP-IDF: Flash Your Project** using the **UART** flash method.
 6. Remove the B1 jumper, press **RESET**, and open **ESP-IDF: Monitor Device**. A
-   successful start prints `wifi station: got ip:<address>`; that address is where UDP
-   commands are sent.
+   successful start prints `wifi station: got ip:<address>` followed by
+   `udp_server: Socket bound, port 5000`; that address and port are where UDP commands
+   are sent (see [Sending test commands](#sending-test-commands)).
 
 > Flashing ESP-IDF firmware replaces the Arduino bootloader on the Nano ESP32. Arduino
 > documents how to restore it if the board is needed for Arduino sketches again.
@@ -231,8 +266,12 @@ The ESP32-S3 supports **2.4 GHz** networks only.
 - [x] ESP32 bridge project set up (ESP-IDF, Nano ESP32 / ESP32-S3)
 - [x] ESP32 Wi-Fi connection (station mode)
 - [x] ESP32 UART link to the Tiva tested end to end
-- [ ] ESP32 UDP command receiver
-- [ ] Forward UDP commands to the Tiva, with an ESP32-side failsafe (send `0,0` on silence)
+- [x] ESP32 UDP command receiver (port 5000)
+- [x] Validate UDP commands and forward them to the Tiva
+- [x] PC test sender (`udp_test.py`)
+- [x] Verify UDP commands driving the motors on the car
+- [ ] ESP32-side failsafe (send `0,0` when commands stop arriving)
+- [ ] Handle a failed socket bind in the UDP server
 - [ ] Disable Wi-Fi power saving for lower command latency
 - [ ] Java controller application (UDP)
 - [ ] Ultrasonic obstacle avoidance (timer input capture)
