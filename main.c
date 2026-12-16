@@ -18,10 +18,15 @@
 #include "GPIO.h"
 
 static volatile uint32_t g_msTicks = 0;
+static volatile uint32_t cmd_tick = 0;
 
 static void Timer0ATask(void)
 {
 	g_msTicks++;
+	if ((g_msTicks - cmd_tick) > 500)
+	{
+		drive(0,0);
+	}
 }
 
 static void delay_ms(uint32_t ms)
@@ -29,30 +34,33 @@ static void delay_ms(uint32_t ms)
 	uint32_t start = g_msTicks;
 	while((g_msTicks - start) < ms)
 	{
+
 	}
 }
 
 
 int main(void)
 {
-		RGB_LED_Init();
+	RGB_LED_Init();
 	
-		RGB_LED_Output(RGB_LED_RED);
+	RGB_LED_Output(RGB_LED_RED);
     // Initialize the motor driver (PWM speed on PB4/PB5, direction on PD0-PD3)
     Motor_Init(16000, 8000);
 		
-		RGB_LED_Output(RGB_LED_BLUE);
+	RGB_LED_Output(RGB_LED_BLUE);
 
     // Initialize UART1 (serial link that receives the movement commands)
     UART1_Init();
 	
-		Timer_0A_Interrupt_Init(Timer0ATask);
+	Timer_0A_Interrupt_Init(Timer0ATask);
 		
-		RGB_LED_Output(RGB_LED_GREEN);
+	RGB_LED_Output(RGB_LED_GREEN);
     // Continuously receive a command, parse it, and drive the car
-    while (1)
+    
+	while (1)
     {
 			parser();
+			cmd_tick = g_msTicks;
     }
 
     return 0;

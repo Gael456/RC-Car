@@ -7,9 +7,9 @@ wirelessly from a phone/PC over a networked link.
 
 > **Status:** Work in progress. The ESP32 now receives movement commands over Wi-Fi/UDP,
 > checks them, and forwards them over UART to the Tiva, whose command parser turns them
-> into motor output. Commands can be sent from a PC with `ESP-Bridge/udp_test.py`. Next
-> up: an ESP32-side failsafe that stops the car when commands stop arriving, then the
-> controller app. See [Roadmap](#roadmap).
+> into motor output. Commands can be sent from a PC with `ESP-Bridge/udp_test.py`. The
+> Tiva stops the motors on its own if no command arrives for 500 ms. Next up: an
+> ESP32-side failsafe, then the controller app. See [Roadmap](#roadmap).
 
 ---
 
@@ -74,7 +74,8 @@ clock, so the first PWM register access cannot fault on a cold start.
 
 **Timer driver (`Timer_Interrupt.c` / `.h`)** — Timer0A configured for a **1 ms periodic
 interrupt** (50 MHz clock, prescaler, NVIC priority), running a user callback from the ISR.
-Provides the millisecond time base used for delays and the planned command-safety timeout.
+Provides the millisecond time base used for delays and the command-safety timeout (see
+[Command timeout](#command-timeout)).
 
 **UART driver (`UART1.c` / `.h`)** — UART1 (PB0/PB1) at 115200 8N1, polled TX/RX, used as
 the serial link to the ESP32. Includes character and string I/O helpers. `UART1_Init()`
@@ -122,6 +123,18 @@ above the period are clamped just below it.
 | `-8000,8000` | Pivot left | `drive(-8000, 8000)` |
 | `8000,-8000` | Pivot right | `drive(8000, -8000)` |
 | `0,0` | Stop | `drive(0, 0)` |
+
+### Command timeout
+
+The Tiva stops the car by itself when commands stop arriving, so a dropped Wi-Fi link, a
+crashed ESP32 or a disconnected wire cannot leave the motors running. `main.c` records the
+millisecond tick (`cmd_tick`) each time `parser()` returns with a command. The Timer0A
+callback compares it against the current tick every 1 ms, and once more than **500 ms**
+have passed without a command it calls `drive(0, 0)`.
+
+Because of this, a controller must keep sending its current command continuously (faster
+than every 500 ms; around 10–20 times a second is typical), not only when it changes. A
+single packet moves the car for at most half a second.
 
 ### Status LED
 
@@ -171,8 +184,9 @@ uses `sscanf` and only forwards a packet when:
 Rejected packets are logged as warnings and dropped; the server keeps listening. Text
 after the second number is ignored.
 
-> There is no failsafe yet: if packets stop arriving, the car keeps its last command.
-> Test with the wheels off the ground.
+> If packets stop arriving, the Tiva stops the motors after 500 ms (see
+> [Command timeout](#command-timeout)), so senders must repeat the current command
+> continuously. Test with the wheels off the ground.
 
 ### Sending test commands
 
@@ -261,7 +275,7 @@ The ESP32-S3 supports **2.4 GHz** networks only.
 - [ ] Reject out-of-range speeds in the parser (values above 32767 currently wrap negative)
 - [ ] Add peripheral-ready waits for Ports D/F and Timer0
 - [ ] Raise the PWM frequency (currently ~49 Hz) for smoother low-speed control
-- [ ] Command safety timeout / failsafe (auto-stop on comms loss)
+- [x] Command safety timeout on the Tiva (stops the motors after 500 ms without a command)
 - [ ] Interrupt-driven UART RX with ring buffer
 - [x] ESP32 bridge project set up (ESP-IDF, Nano ESP32 / ESP32-S3)
 - [x] ESP32 Wi-Fi connection (station mode)
